@@ -792,6 +792,26 @@ impl TextArea {
             self.set_cursor(self.vim_word_end_cursor());
             return;
         }
+        if self
+            .vim_normal_keymap
+            .move_big_word_forward
+            .is_pressed(event)
+        {
+            self.set_cursor(self.beginning_of_next_big_word());
+            return;
+        }
+        if self
+            .vim_normal_keymap
+            .move_big_word_backward
+            .is_pressed(event)
+        {
+            self.set_cursor(self.beginning_of_previous_big_word());
+            return;
+        }
+        if self.vim_normal_keymap.move_big_word_end.is_pressed(event) {
+            self.set_cursor(self.vim_big_word_end_cursor());
+            return;
+        }
         if self.vim_normal_keymap.move_line_start.is_pressed(event) {
             self.set_cursor(self.beginning_of_current_line());
             return;
@@ -960,6 +980,27 @@ impl TextArea {
         if self.vim_operator_keymap.motion_word_end.is_pressed(event) {
             return Some(VimMotion::WordEnd);
         }
+        if self
+            .vim_operator_keymap
+            .motion_big_word_forward
+            .is_pressed(event)
+        {
+            return Some(VimMotion::BigWordForward);
+        }
+        if self
+            .vim_operator_keymap
+            .motion_big_word_backward
+            .is_pressed(event)
+        {
+            return Some(VimMotion::BigWordBackward);
+        }
+        if self
+            .vim_operator_keymap
+            .motion_big_word_end
+            .is_pressed(event)
+        {
+            return Some(VimMotion::BigWordEnd);
+        }
         if self.vim_operator_keymap.motion_line_start.is_pressed(event) {
             return Some(VimMotion::LineStart);
         }
@@ -970,16 +1011,26 @@ impl TextArea {
     }
 
     fn apply_vim_operator(&mut self, op: VimOperator, motion: VimMotion) {
-        if op == VimOperator::Change && motion == VimMotion::WordForward {
+        if op == VimOperator::Change
+            && matches!(motion, VimMotion::WordForward | VimMotion::BigWordForward)
+        {
             let target = if self.text[self.cursor_pos..]
                 .chars()
                 .next()
                 .is_some_and(|ch| !ch.is_whitespace())
             {
-                self.end_of_next_word()
+                match motion {
+                    VimMotion::WordForward => self.end_of_next_word(),
+                    VimMotion::BigWordForward => self.end_of_next_big_word(),
+                    _ => unreachable!(),
+                }
             } else {
-                self.beginning_of_next_word()
-                    .min(self.end_of_current_line())
+                match motion {
+                    VimMotion::WordForward => self.beginning_of_next_word(),
+                    VimMotion::BigWordForward => self.beginning_of_next_big_word(),
+                    _ => unreachable!(),
+                }
+                .min(self.end_of_current_line())
             };
             if target > self.cursor_pos {
                 self.apply_vim_operator_to_range(op, self.cursor_pos..target);
@@ -1071,6 +1122,9 @@ impl TextArea {
             | VimMotion::WordForward
             | VimMotion::WordBackward
             | VimMotion::WordEnd
+            | VimMotion::BigWordForward
+            | VimMotion::BigWordBackward
+            | VimMotion::BigWordEnd
             | VimMotion::LineStart
             | VimMotion::LineEnd => return None,
         };
@@ -1088,6 +1142,9 @@ impl TextArea {
             VimMotion::WordForward => self.set_cursor(self.beginning_of_next_word()),
             VimMotion::WordBackward => self.set_cursor(self.beginning_of_previous_word()),
             VimMotion::WordEnd => self.set_cursor(self.vim_word_end_exclusive()),
+            VimMotion::BigWordForward => self.set_cursor(self.beginning_of_next_big_word()),
+            VimMotion::BigWordBackward => self.set_cursor(self.beginning_of_previous_big_word()),
+            VimMotion::BigWordEnd => self.set_cursor(self.vim_big_word_end_exclusive()),
             VimMotion::LineStart => self.set_cursor(self.beginning_of_current_line()),
             VimMotion::LineEnd => self.set_cursor(self.end_of_current_line()),
         }
@@ -1904,8 +1961,42 @@ impl TextArea {
         self.adjust_pos_out_of_elements(start, /*prefer_start*/ true)
     }
 
+    fn beginning_of_previous_big_word(&self) -> usize {
+        let prefix = &self.text[..self.cursor_pos];
+        let Some((first_non_ws_idx, _)) = prefix
+            .char_indices()
+            .rev()
+            .find(|&(_, ch)| !ch.is_whitespace())
+        else {
+            return 0;
+        };
+        let start = prefix[..first_non_ws_idx]
+            .char_indices()
+            .rev()
+            .find(|&(_, ch)| ch.is_whitespace())
+            .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+        self.adjust_pos_out_of_elements(start, /*prefer_start*/ true)
+    }
+
     pub(crate) fn end_of_next_word(&self) -> usize {
         self.end_of_next_word_from(self.cursor_pos)
+    }
+
+    fn end_of_next_big_word(&self) -> usize {
+        self.end_of_next_big_word_from(self.cursor_pos)
+    }
+
+    fn end_of_next_big_word_from(&self, cursor_pos: usize) -> usize {
+        let suffix = &self.text[cursor_pos..];
+        let Some(first_non_ws) = suffix.find(|ch: char| !ch.is_whitespace()) else {
+            return self.text.len();
+        };
+        let run = &suffix[first_non_ws..];
+        let end = run.find(char::is_whitespace).unwrap_or(run.len());
+        self.adjust_pos_out_of_elements(
+            cursor_pos + first_non_ws + end,
+            /*prefer_start*/ false,
+        )
     }
 
     fn end_of_next_word_from(&self, cursor_pos: usize) -> usize {
@@ -1957,6 +2048,29 @@ impl TextArea {
         }
     }
 
+    fn vim_big_word_end_exclusive(&self) -> usize {
+        let end = self.end_of_next_big_word();
+        let target = if end > self.cursor_pos {
+            self.prev_atomic_boundary(end)
+        } else {
+            end
+        };
+        if target == self.cursor_pos && end < self.text.len() {
+            self.end_of_next_big_word_from(end)
+        } else {
+            end
+        }
+    }
+
+    fn vim_big_word_end_cursor(&self) -> usize {
+        let end = self.vim_big_word_end_exclusive();
+        if end > self.cursor_pos {
+            self.prev_atomic_boundary(end)
+        } else {
+            end
+        }
+    }
+
     fn vim_line_end_cursor(&self) -> usize {
         let bol = self.beginning_of_current_line();
         let eol = self.end_of_current_line();
@@ -1977,6 +2091,25 @@ impl TextArea {
             return self.adjust_pos_out_of_elements(word_start, /*prefer_start*/ true);
         }
         let end = self.end_of_next_word();
+        if end >= self.text.len() {
+            return self.text.len();
+        }
+        let Some(next_non_ws) = self.text[end..].find(|c: char| !c.is_whitespace()) else {
+            return self.text.len();
+        };
+        self.adjust_pos_out_of_elements(end + next_non_ws, /*prefer_start*/ true)
+    }
+
+    fn beginning_of_next_big_word(&self) -> usize {
+        let Some(first_non_ws) = self.text[self.cursor_pos..].find(|c: char| !c.is_whitespace())
+        else {
+            return self.text.len();
+        };
+        let word_start = self.cursor_pos + first_non_ws;
+        if word_start != self.cursor_pos {
+            return self.adjust_pos_out_of_elements(word_start, /*prefer_start*/ true);
+        }
+        let end = self.end_of_next_big_word();
         if end >= self.text.len() {
             return self.text.len();
         }

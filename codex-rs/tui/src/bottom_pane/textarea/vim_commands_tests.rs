@@ -505,6 +505,23 @@ fn uppercase_commands_accept_shift_only_terminal_events() {
 }
 
 #[test]
+fn uppercase_word_motions_use_whitespace_separated_words() {
+    let text = "foo.bar/baz hello-world";
+
+    let mut textarea = vim_textarea(text, /*cursor*/ 0);
+    keys(&mut textarea, "W");
+    assert_eq!(textarea.cursor(), "foo.bar/baz ".len());
+    keys(&mut textarea, "B");
+    assert_eq!(textarea.cursor(), 0);
+    keys(&mut textarea, "E");
+    assert_eq!(textarea.cursor(), "foo.bar/ba".len());
+
+    let mut textarea = vim_textarea(text, /*cursor*/ 0);
+    keys(&mut textarea, "dW");
+    assert_eq!(textarea.text(), "hello-world");
+}
+
+#[test]
 fn buffer_jumps_target_first_non_blank_and_support_operators() {
     let mut textarea = vim_textarea("  first\n  second\n  third", /*cursor*/ 2);
     keys(&mut textarea, "G");
